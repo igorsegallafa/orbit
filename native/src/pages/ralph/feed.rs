@@ -140,7 +140,7 @@ pub fn duration(secs: u64) -> String {
 fn utc_offset() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
-        let out = std::process::Command::new("date").arg("+%z").output().ok();
+        let out = orbit_core::proc::cmd("date").arg("+%z").output().ok();
         let z = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         let sign = if z.starts_with('-') { -1 } else { 1 };
         let digits: String = z.chars().filter(|c| c.is_ascii_digit()).collect();

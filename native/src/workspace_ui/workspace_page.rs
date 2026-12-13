@@ -5,6 +5,7 @@
 use super::icons::icon;
 use super::kit::{self, Kind};
 use super::{plural, spawn, Page, PageTab};
+use crate::app::TabKind;
 use crate::git::drift::Drift;
 use crate::git::merge::MergeItem;
 use crate::overlay::{ButtonStyle, Dialog, DialogButton};
@@ -413,14 +414,21 @@ impl PageTab {
         cx.notify();
     }
 
-    /// Asks, then removes the workspace (worktrees and local branches without
-    /// unpushed work). Uncommitted changes ask again before forcing.
-    pub fn confirm_remove(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.ws_name() else { return };
+    /// Closes the workspace's sessions, then removes it: Windows can't delete a folder a process runs in.
+    fn remove_workspace(&mut self, ws: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
-        let ws = name.clone();
-        let run = Rc::new(move |_: &mut crate::app::OrbitApp, window: &mut Window, cx: &mut Context<crate::app::OrbitApp>| {
-            let ws = ws.clone();
+        self.with_app(window, cx, move |a, window, cx| {
+            let sessions: Vec<String> = a
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.kind, TabKind::Terminal(_)) && a.tab_scope(tab, cx).flatten().as_deref() == Some(ws.as_str()))
+                .map(|tab| tab.key(cx))
+                .collect();
+            for key in sessions {
+                if let Some(ix) = a.tab_index(&key, cx) {
+                    a.close_tab(ix, true, window, cx);
+                }
+            }
             let _ = page.update(cx, |_, cx| {
                 spawn(window, cx, move || workspace::remove(&ws, force).map(|kept| (ws, kept)), move |t, res, window, cx| match res {
                     Ok((ws, kept)) => {
@@ -443,8 +451,32 @@ impl PageTab {
                             }
                         });
                     }
-                    Err(e) if !force && e.contains("uncommitted changes") => t.confirm_remove(true, window, cx),
-                    Err(e) => t.toast(ToastKind::Error, "Couldn't remove the workspace", Some(e), window, cx),
+                    Err(e) => t.remove_failed(e, force, window, cx),
+                });
+            });
+        });
+    }
+
+    fn remove_failed(&mut self, e: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !force && e.contains("uncommitted changes") {
+            return self.confirm_remove(true, window, cx);
+        }
+        self.toast(ToastKind::Error, "Couldn't remove the workspace", Some(e), window, cx);
+    }
+
+    /// Asks, then removes the workspace (worktrees and local branches without
+    /// unpushed work). Uncommitted changes ask again before forcing.
+    pub fn confirm_remove(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.ws_name() else { return };
+        let page = cx.entity().downgrade();
+        let ws = name.clone();
+        let run = Rc::new(move |_: &mut crate::app::OrbitApp, window: &mut Window, cx: &mut Context<crate::app::OrbitApp>| {
+            let ws = ws.clone();
+            let _ = page.update(cx, |_, cx| {
+                let check = ws.clone();
+                spawn(window, cx, move || if force { Ok(()) } else { workspace::ensure_clean(&check) }, move |t, res, window, cx| match res {
+                    Ok(()) => t.remove_workspace(ws, force, window, cx),
+                    Err(e) => t.remove_failed(e, force, window, cx),
                 });
             });
         });
