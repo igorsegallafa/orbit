@@ -22,7 +22,6 @@ use gpui_component::input::{InputEvent, InputState, Rope};
 use gpui_component::ActiveTheme;
 use orbit_core::notes::Note;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
@@ -53,7 +52,7 @@ pub fn locate(path: &Path) -> Option<RepoFile> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<(bool, String, String)> {
-    let out = Command::new("git").args(args).current_dir(dir).output().context("git not available")?;
+    let out = orbit_core::proc::cmd("git").args(args).current_dir(dir).output().context("git not available")?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 

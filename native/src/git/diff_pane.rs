@@ -35,7 +35,7 @@ impl Source {
 }
 
 fn range_patch(dir: &Path, range: &str, rel: &str) -> Result<String, String> {
-    let out = std::process::Command::new("git")
+    let out = orbit_core::proc::cmd("git")
         .args(["diff", "--no-color", "--no-ext-diff", "--unified=1000000", range, "--", rel])
         .current_dir(dir)
         .output()
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
+        let ok = orbit_core::proc::cmd("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
             .args(args)
             .current_dir(dir)

@@ -145,7 +145,7 @@ fn patch_of(path: &str, original: &str, modified: &str) -> Result<String, String
         std::fs::write(p, t)
     };
     write(&a, original).and_then(|_| write(&b, modified)).map_err(|e| e.to_string())?;
-    let out = std::process::Command::new("git")
+    let out = orbit_core::proc::cmd("git")
         .args(["diff", "--no-index", "--no-color", "--no-ext-diff", "--unified=1000000", "--"])
         .arg(format!("base/{path}"))
         .arg(format!("head/{path}"))
