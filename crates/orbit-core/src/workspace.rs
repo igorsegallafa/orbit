@@ -785,6 +785,20 @@ pub fn save_stack_branches(name: &str, stacks: BTreeMap<String, Vec<String>>) ->
     Ok(())
 }
 
+/// Fails when a repo of the workspace has uncommitted changes.
+pub fn ensure_clean(name: &str) -> Result<(), String> {
+    let ws_dir = ws_dir(name)?;
+    for repo in &load_meta(&ws_dir)?.repos {
+        let wt = ws_dir.join(repo);
+        if wt.exists() && git::is_dirty(&wt) {
+            return Err(format!(
+                "'{repo}' has uncommitted changes. Commit them or use force remove."
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Removes a workspace: deletes each worktree and its branch, then the
 /// workspace directory. Refuses when any worktree is dirty unless forced.
 /// Branches holding commits no remote has are kept (never silently lose
@@ -801,13 +815,8 @@ pub fn remove_opts(name: &str, force: bool, discard: bool) -> Result<Vec<String>
     // Windows can't delete folders a watcher holds open.
     crate::watch::forget(name);
 
-    for repo in &ws.repos {
-        let wt = ws_dir.join(repo);
-        if wt.exists() && !force && git::is_dirty(&wt) {
-            return Err(format!(
-                "'{repo}' has uncommitted changes. Commit them or use force remove."
-            ));
-        }
+    if !force {
+        ensure_clean(name)?;
     }
     let cfg = Config::load()?;
     let mut kept = Vec::new();
@@ -849,7 +858,11 @@ pub fn remove_opts(name: &str, force: bool, discard: bool) -> Result<Vec<String>
             }
         }
     }
-    remove_dir_retrying(&ws_dir)?;
+    if let Err(e) = remove_dir_retrying(&ws_dir) {
+        // The metadata may be gone already; without it the removal can't be retried.
+        let _ = save_meta(&ws_dir, &ws);
+        return Err(e);
+    }
     Ok(kept)
 }
 
@@ -1098,6 +1111,38 @@ dist
         let (_, again) = create_from_prs("review-3b", "main", &[same_repo]).unwrap();
         assert!(again.iter().any(|n| n.contains("kept 1 local commit")), "{again:?}");
         assert!(ws_dir("review-3b").unwrap().join("web/mine.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_blocked_by_a_running_process_can_be_retried() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("orbit-remove-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("ORBIT_WORKSPACE_ROOT", root.join("ws-root"));
+        std::env::set_var("ORBIT_CONFIG_DIR", root.join("cfg"));
+        let bare = origin(&root);
+        let svc = crate::config::Service::new("web".into(), bare.to_string_lossy().into());
+        Config { services: vec![svc], ..Default::default() }.save().unwrap();
+        create("a", "feat/a", "main", &["web".into()], None).unwrap();
+
+        let dir = ws_dir("a").unwrap();
+        let mut session = crate::proc::cmd("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let blocked = remove("a", false);
+        let listed = list().unwrap().len();
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert!(blocked.is_err(), "{blocked:?}");
+        assert_eq!(listed, 1);
+        remove("a", false).unwrap();
+        assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
