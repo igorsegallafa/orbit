@@ -83,8 +83,11 @@ pub const UI_FONT: &str = "Noto Sans";
 #[cfg(target_os = "macos")]
 pub const UI_FONT: &str = ".SystemUIFont";
 /// `--mono` and the terminal's `ui-monospace, …, monospace`: the system monospace.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub const MONO_FONT: &str = "Noto Sans Mono";
+/// Windows has no Noto, and GPUI would fall back to a proportional font.
+#[cfg(windows)]
+pub const MONO_FONT: &str = "Consolas";
 #[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
 
