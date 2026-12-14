@@ -735,7 +735,7 @@ the input method composes (IBus on GNOME, as for Ghostty) and its commit is writ
 UTF-8. `key_to_bytes` keeps the keys that are not text (arrows, Ctrl and Alt combinations). An
 uncommitted accent is drawn underlined at the cursor.
 
-Copy: `Ctrl+Shift+C`, and `Ctrl+C` while something is selected (Cmd+C under Toshy, whose GUI keymap
+Copy: `Ctrl+Shift+C`, and `Ctrl+C` on Linux and Windows while something is selected (Cmd+C under Toshy, whose GUI keymap
 Orbit gets); it drops the selection, so the next `Ctrl+C` interrupts. A finished drag also goes to
 the primary selection. Programs that redraw over a selection (Claude Code's live region) erase it,
 but its text stays copyable until the next key or click. With mouse reporting on, Shift+drag
