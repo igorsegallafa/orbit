@@ -844,8 +844,8 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
-        // Cmd+C under Toshy arrives as Ctrl+C: with a selection it copies and drops it, so the next one interrupts.
-        if cfg!(target_os = "linux") && m.control && !m.alt && ks.key == "c" && self.copy(false, cx) {
+        // Ctrl+C (also Cmd+C under Toshy) with a selection copies and drops it, so the next one interrupts.
+        if cfg!(not(target_os = "macos")) && m.control && !m.alt && ks.key == "c" && self.copy(false, cx) {
             self.shared.term.lock().selection = None;
             self.selected = None;
             cx.notify();
