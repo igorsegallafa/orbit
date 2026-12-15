@@ -727,21 +727,33 @@ mod tests {
         let spec = Spawn {
             cwd: std::env::temp_dir(),
             cmd: Some("powershell.exe".into()),
-            args: ["-NoProfile", "-Command", "[Console]::TreatControlCAsInput=$true; Start-Sleep 60"].map(String::from).to_vec(),
+            args: ["-NoProfile", "-Command", "[Console]::TreatControlCAsInput=$true; echo sleeping; Start-Sleep 60"].map(String::from).to_vec(),
             size: Size { cols: 80, rows: 24, ..Default::default() },
             ..Default::default()
         };
         spawn(id, spec, move |o| {
-            if matches!(o, Output::Exit) {
-                let _ = tx.send(());
-            }
+            let _ = tx.send(match o {
+                Output::Data(d) => Some(d),
+                Output::Exit => None,
+            });
         })
         .unwrap();
-        std::thread::sleep(Duration::from_secs(3));
+        let mut out = Vec::new();
+        while !String::from_utf8_lossy(&out).contains("sleeping") {
+            let d = rx.recv_timeout(Duration::from_secs(20)).unwrap().expect("still running");
+            // ConPTY starts the program only once the terminal answers its cursor position query.
+            if d.windows(4).any(|w| w == b"\x1b[6n") {
+                write(id, b"\x1b[1;1R").unwrap();
+            }
+            out.extend(d);
+        }
         write(id, b"\x03").unwrap();
-        assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "Ctrl+C was ignored");
+        let until = Instant::now() + Duration::from_secs(2);
+        while let Ok(m) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            assert!(m.is_some(), "Ctrl+C was ignored");
+        }
         kill(id).unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).expect("the session ends once killed");
+        while let Some(_) = rx.recv_timeout(Duration::from_secs(5)).expect("the session ends once killed") {}
     }
 
     #[cfg(unix)]
