@@ -2058,6 +2058,19 @@ impl PageView for ChatView {
 /// Takes a pasted image (saved to a temp file), copied image files, or a long text as an attachment;
 /// short text pastes go through.
 fn paste_into(view: &gpui::WeakEntity<ChatView>, item: &gpui::ClipboardItem, window: &mut Window, cx: &mut App) -> bool {
+    let (paths, texts) = pasted(item);
+    if paths.is_empty() && texts.is_empty() {
+        return false;
+    }
+    // After the paste returns: the prompt is still mid-update while its handler runs.
+    let view = view.clone();
+    window.defer(cx, move |window, cx| {
+        let _ = view.update(cx, |v, cx| v.attach(paths, texts, window, cx));
+    });
+    true
+}
+
+fn pasted(item: &gpui::ClipboardItem) -> (Vec<std::path::PathBuf>, Vec<String>) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let mut paths = vec![];
     let mut texts = vec![];
@@ -2078,15 +2091,7 @@ fn paste_into(view: &gpui::WeakEntity<ChatView>, item: &gpui::ClipboardItem, win
             gpui::ClipboardEntry::String(_) => {}
         }
     }
-    if paths.is_empty() && texts.is_empty() {
-        return false;
-    }
-    // After the paste returns: the prompt is still mid-update while its handler runs.
-    let view = view.clone();
-    window.defer(cx, move |window, cx| {
-        let _ = view.update(cx, |v, cx| v.attach(paths, texts, window, cx));
-    });
-    true
+    (paths, texts)
 }
 
 /// Claude's plan limits from its status line file; a window that has reset since is left out (unknown).
@@ -2264,6 +2269,17 @@ mod tests {
         let new = FileDiff { path: "n.rs".into(), old_text: String::new(), new_text: "x".into() };
         let new = &gpui_component::diff::DiffFile::parse(&file_patch(&new)).unwrap()[0];
         assert_eq!((new.additions(), new.deletions()), (1, 0));
+    }
+
+    #[test]
+    fn a_screenshot_copied_as_image_and_file_attaches_once() {
+        let shot = std::path::PathBuf::from("C:/shots/clip.png");
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+        let both = vec![gpui::ClipboardEntry::Image(image.clone()), gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![shot.clone()].into()))];
+        assert_eq!(super::pasted(&gpui::ClipboardItem { entries: both }).0, [shot]);
+        let (paths, _) = super::pasted(&gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::Image(image)] });
+        assert_eq!(paths.len(), 1, "a bare image still attaches");
+        let _ = std::fs::remove_file(&paths[0]);
     }
 
     #[test]
