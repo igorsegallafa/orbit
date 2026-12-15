@@ -22,7 +22,20 @@ pub const CLAUDE_SESSION_ENV: &[&str] = &[
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
 ];
+
+/// What Claude Code sets in its tool shells besides its markers: under them,
+/// agents lose their colors and git can neither prompt nor open an editor.
+const CLAUDE_TOOL_SHELL_ENV: &[&str] =
+    &["NO_COLOR", "AI_AGENT", "GIT_EDITOR", "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "PYTHONIOENCODING", "COREPACK_ENABLE_AUTO_PIN"];
+
+/// Removes [`CLAUDE_TOOL_SHELL_ENV`] when Orbit was started from a Claude tool shell; else a user's own `NO_COLOR` stays.
+fn claude_tool_shell_env(started_from_claude: bool) -> impl Iterator<Item = (OsString, Option<OsString>)> {
+    CLAUDE_TOOL_SHELL_ENV.iter().filter(move |_| started_from_claude).map(|k| (OsString::from(k), None))
+}
 
 pub fn cmd(bin: &str) -> Command {
     let mut c = Command::new(resolve(bin));
@@ -66,12 +79,14 @@ fn git_env(c: &mut Command) {
 /// (`libpcre2-8.so.0: no version information available`). Returns the
 /// changes that give a child the environment it would have had outside:
 /// `Some` sets a value with the bundle's entries dropped, `None` removes
-/// it. Empty when not running from an AppImage.
+/// it. Also drops what a Claude tool shell that started Orbit set.
 pub fn host_env() -> Vec<(OsString, Option<OsString>)> {
-    match (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+    let mut out = match (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
         (Some(_), Some(dir)) if !dir.is_empty() => host_env_from(std::env::vars_os(), Path::new(&dir)),
         _ => Vec::new(),
-    }
+    };
+    out.extend(claude_tool_shell_env(std::env::var_os("CLAUDECODE").is_some()));
+    out
 }
 
 fn host_env_from(vars: impl Iterator<Item = (OsString, OsString)>, appdir: &Path) -> Vec<(OsString, Option<OsString>)> {
@@ -304,6 +319,17 @@ fn find_in(bin: &str, path: Option<std::ffi::OsString>, exts: &[String]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_tool_shell_leaves_no_color_off_behind_only_when_it_started_orbit() {
+        let removed: Vec<OsString> = claude_tool_shell_env(true).map(|(k, v)| {
+            assert!(v.is_none());
+            k
+        })
+        .collect();
+        assert!(removed.contains(&"NO_COLOR".into()) && removed.contains(&"GIT_EDITOR".into()));
+        assert_eq!(claude_tool_shell_env(false).count(), 0);
+    }
 
     #[test]
     fn host_env_undoes_the_appimage_launcher() {
