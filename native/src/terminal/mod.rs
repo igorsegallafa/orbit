@@ -723,6 +723,17 @@ impl TerminalView {
         let _ = pty::write(self.shared.pty_id, bytes);
     }
 
+    /// Ctrl+C, then a kill if the program is still running 3 s later: ConPTY gives
+    /// Ctrl+C only to console programs, and a program may ignore it.
+    pub fn interrupt(&self) {
+        self.send(b"\x03");
+        let id = self.shared.pty_id;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = pty::kill(id);
+        });
+    }
+
     /// Sends `text` as a prompt: through the chat when it is showing, else typed and entered.
     pub fn send_prompt(&self, text: &str, window: &mut Window, cx: &mut App) {
         match &self.chat {

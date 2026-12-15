@@ -719,6 +719,31 @@ mod tests {
         assert!(String::from_utf8_lossy(&out).contains("from-the-debuggee"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn kill_ends_a_program_that_ignores_ctrl_c() {
+        let (tx, rx) = mpsc::channel();
+        let id = reserve_id();
+        let spec = Spawn {
+            cwd: std::env::temp_dir(),
+            cmd: Some("powershell.exe".into()),
+            args: ["-NoProfile", "-Command", "[Console]::TreatControlCAsInput=$true; Start-Sleep 60"].map(String::from).to_vec(),
+            size: Size { cols: 80, rows: 24, ..Default::default() },
+            ..Default::default()
+        };
+        spawn(id, spec, move |o| {
+            if matches!(o, Output::Exit) {
+                let _ = tx.send(());
+            }
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        write(id, b"\x03").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "Ctrl+C was ignored");
+        kill(id).unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).expect("the session ends once killed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn runs_a_program_and_reports_its_output_then_exit() {
