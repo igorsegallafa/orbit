@@ -3,7 +3,7 @@
 //! in bursts; a consumer slower than the program holds the program back
 //! instead of filling memory. Sessions with a key keep the tail of
 //! their output on disk so a restarted app can show it again.
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -58,7 +58,7 @@ pub enum Output {
 
 struct Session {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    child: Option<Box<dyn Child + Send + Sync>>,
+    killer: Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     /// Held open for a `tty_only` session until [`release_tty`].
     slave: Option<Box<dyn portable_pty::SlavePty + Send>>,
     master: Box<dyn MasterPty + Send>,
@@ -141,11 +141,20 @@ pub fn spawn(id: u32, spec: Spawn, mut on_output: impl FnMut(Output) + Send + 's
     };
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
+    let killer = child.as_ref().map(|c| c.clone_killer());
     SESSIONS
         .lock()
         .unwrap()
         .get_or_insert_with(HashMap::new)
-        .insert(id, Session { writer, child, slave, master: pair.master });
+        .insert(id, Session { writer, killer, slave, master: pair.master });
+    if let Some(mut child) = child {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            // ConPTY's output ends only once the pseudoconsole closes, which dropping the session does.
+            #[cfg(windows)]
+            SESSIONS.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
+        });
+    }
 
     let scrollback = spec.key.as_deref().filter(|_| spec.scrollback).map(Scrollback::start);
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_QUEUE);
@@ -288,8 +297,8 @@ pub fn resize(id: u32, size: Size) -> Result<(), String> {
 pub fn kill(id: u32) -> Result<(), String> {
     let removed = SESSIONS.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
     let s = removed.ok_or_else(|| format!("pty session {id} not found"))?;
-    if let Some(mut child) = s.child {
-        let _ = child.kill();
+    if let Some(mut killer) = s.killer {
+        let _ = killer.kill();
     }
     Ok(())
 }
@@ -561,8 +570,9 @@ mod tests {
     #[test]
     fn session_dir_has_no_trailing_slash() {
         let tmp = std::env::temp_dir();
-        let with_slash = format!("{}/", tmp.to_string_lossy().trim_end_matches('/'));
-        assert_eq!(session_dir("x", None, Some(&with_slash)).unwrap().to_string_lossy(), tmp.to_string_lossy().trim_end_matches('/'));
+        let tmp = tmp.to_string_lossy();
+        let bare = tmp.trim_end_matches(['/', '\\']);
+        assert_eq!(session_dir("x", None, Some(&format!("{bare}/"))).unwrap().to_string_lossy(), bare);
     }
     use serde_json::json;
 
@@ -593,7 +603,7 @@ mod tests {
         std::fs::create_dir_all(&day).unwrap();
         let rollout = |id: &str, cwd: &str, at: &str| {
             let meta = json!({"type": "session_meta", "payload": {"id": id, "cwd": cwd, "timestamp": at}});
-            std::fs::write(day.join(format!("rollout-{at}-{id}.jsonl")), format!("{meta}\n{{}}\n")).unwrap();
+            std::fs::write(day.join(format!("rollout-{}-{id}.jsonl", at.replace(':', "-"))), format!("{meta}\n{{}}\n")).unwrap();
         };
         rollout("old", "/w/a", "2026-11-12T10:00:00.000Z");
         rollout("mine", "/w/a", "2026-11-12T12:00:00.000Z");
@@ -720,14 +730,13 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[test]
-    fn kill_ends_a_program_that_ignores_ctrl_c() {
+    fn powershell(command: &str) -> (u32, mpsc::Receiver<Option<Vec<u8>>>) {
         let (tx, rx) = mpsc::channel();
         let id = reserve_id();
         let spec = Spawn {
             cwd: std::env::temp_dir(),
             cmd: Some("powershell.exe".into()),
-            args: ["-NoProfile", "-Command", "[Console]::TreatControlCAsInput=$true; echo sleeping; Start-Sleep 60"].map(String::from).to_vec(),
+            args: vec!["-NoProfile".into(), "-Command".into(), command.into()],
             size: Size { cols: 80, rows: 24, ..Default::default() },
             ..Default::default()
         };
@@ -738,8 +747,13 @@ mod tests {
             });
         })
         .unwrap();
+        (id, rx)
+    }
+
+    #[cfg(windows)]
+    fn wait_for(id: u32, rx: &mpsc::Receiver<Option<Vec<u8>>>, text: &str) {
         let mut out = Vec::new();
-        while !String::from_utf8_lossy(&out).contains("sleeping") {
+        while !String::from_utf8_lossy(&out).contains(text) {
             let d = rx.recv_timeout(Duration::from_secs(20)).unwrap().expect("still running");
             // ConPTY starts the program only once the terminal answers its cursor position query.
             if d.windows(4).any(|w| w == b"\x1b[6n") {
@@ -747,6 +761,22 @@ mod tests {
             }
             out.extend(d);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_ends_ends_its_session() {
+        let (id, rx) = powershell("echo finished");
+        wait_for(id, &rx, "finished");
+        while let Some(_) = rx.recv_timeout(Duration::from_secs(10)).expect("the session ends with its program") {}
+        assert!(write(id, b"x").is_err(), "the session is gone after exit");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kill_ends_a_program_that_ignores_ctrl_c() {
+        let (id, rx) = powershell("[Console]::TreatControlCAsInput=$true; echo sleeping; Start-Sleep 60");
+        wait_for(id, &rx, "sleeping");
         write(id, b"\x03").unwrap();
         let until = Instant::now() + Duration::from_secs(2);
         while let Ok(m) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
