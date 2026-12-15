@@ -2061,8 +2061,11 @@ fn paste_into(view: &gpui::WeakEntity<ChatView>, item: &gpui::ClipboardItem, win
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let mut paths = vec![];
     let mut texts = vec![];
+    // The Windows Snipping Tool copies the shot both as an image and as its saved file: take the file.
+    let has_files = item.entries().iter().any(|e| matches!(e, gpui::ClipboardEntry::ExternalPaths(p) if p.paths().iter().any(|p| is_image(p))));
     for entry in item.entries() {
         match entry {
+            gpui::ClipboardEntry::Image(_) if has_files => {}
             gpui::ClipboardEntry::Image(image) => {
                 let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let file = std::env::temp_dir().join(format!("orbit-paste-{}-{n}.{}", std::process::id(), image.format().extension()));

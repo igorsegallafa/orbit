@@ -275,7 +275,7 @@ fn launch_selected(debug: bool, cx: &mut App) {
 fn stop_where(f: impl Fn(&RunTarget) -> bool, cx: &mut App) {
     store(cx).update(cx, |s, cx| {
         for r in s.runs.iter().filter(|r| !r.exited && f(&r.target)) {
-            r.view.read(cx).send(b"\x03");
+            r.view.read(cx).interrupt();
         }
     });
     for session in debug::store(cx).read(cx).sessions.clone() {
@@ -1023,7 +1023,7 @@ impl RunStore {
     /// Drops the runs `f` picks (a live one gets Ctrl+C first; its terminal closes with it).
     fn remove_runs(&mut self, cx: &mut Context<Self>, f: impl Fn(&RunProc) -> bool) {
         for r in self.runs.iter().filter(|r| !r.exited && f(r)) {
-            r.view.read(cx).send(b"\x03");
+            r.view.read(cx).interrupt();
         }
         self.runs.retain(|r| !f(r));
         if self.runs.is_empty() && self.view == PanelView::Run {
@@ -1040,7 +1040,7 @@ impl RunStore {
     /// The instance tab's × (and Clear): stops a live run, closes a finished one.
     pub fn close_run(&mut self, id: EntityId, cx: &mut Context<Self>) {
         match self.runs.iter().find(|r| r.id() == id) {
-            Some(r) if !r.exited => r.view.read(cx).send(b"\x03"),
+            Some(r) if !r.exited => r.view.read(cx).interrupt(),
             Some(_) => self.remove_runs(cx, |r| r.id() == id),
             None => {}
         }
