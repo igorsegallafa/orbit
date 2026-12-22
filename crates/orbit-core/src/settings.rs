@@ -192,7 +192,7 @@ pub fn default_model(agent: &str) -> &'static str {
         "opencode" => "aihub/aihub/best",
         "omp" => "aihub/glm-5.3",
         "codex" => "gpt-6-luna",
-        _ => "claude-sonnet-5-5",
+        _ => "claude-sonnet-5-6",
     }
 }
 
