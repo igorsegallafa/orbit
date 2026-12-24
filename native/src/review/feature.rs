@@ -126,7 +126,7 @@ impl FeaturePage {
         cx.spawn_in(window, async move |this, cx| {
             let (fresh, stack) = cx
                 .background_spawn(async move {
-                    // shortcut: finds only stack levels in the Code Review list (updated in the last 7 days); the merge guard still asks GitHub.
+                    // shortcut: finds only stack levels in the Code Review list (each repo's 50 last updated open PRs); the merge guard still asks GitHub.
                     let mut groups = orbit_core::github::list_prs(force).unwrap_or_default();
                     let at = groups.iter().position(|g| g.branch == mine.branch);
                     let fresh = at.map(|g| groups[g].prs.clone());

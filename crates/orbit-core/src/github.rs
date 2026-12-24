@@ -403,8 +403,8 @@ pub fn group_prs_pub(prs: Vec<PullRequest>) -> Vec<PrGroup> {
     groups
 }
 
-/// Lists OPEN PRs from every configured service, updated in the last 7
-/// days, grouped by branch. Cached for 60s; bypass with force_refresh.
+/// Lists OPEN PRs from every configured service (the 50 last updated of
+/// each), grouped by branch. Cached for 60s; bypass with force_refresh.
 pub fn list_prs(force_refresh: bool) -> Result<Vec<PrGroup>, String> {
     if !force_refresh {
         if let Some((fetched_at, groups)) = pr_cache().lock().unwrap().clone() {
@@ -421,9 +421,6 @@ pub fn list_prs(force_refresh: bool) -> Result<Vec<PrGroup>, String> {
         .filter_map(|s| parse_owner_repo(&s.repo).ok().map(|or| (s.name.clone(), or)))
         .collect();
 
-    // 7-day cutoff on updatedAt (gh emits ISO 8601; lexicographic compare works).
-    let cutoff = iso_cutoff_days(7);
-
     let prs: Vec<PullRequest> = std::thread::scope(|scope| {
         let handles: Vec<_> = services
             .iter()
@@ -437,7 +434,6 @@ pub fn list_prs(force_refresh: bool) -> Result<Vec<PrGroup>, String> {
             .filter_map(|h| h.join().ok())
             .filter_map(|r| r.ok())
             .flatten()
-            .filter(|pr| pr.updated_at >= cutoff)
             .collect()
     });
 
@@ -588,34 +584,6 @@ fn review_of<'a>(reviews: &'a [GqlReview], login: &str) -> Option<&'a GqlReview>
     reviews
         .iter()
         .find(|r| !login.is_empty() && r.author.as_ref().is_some_and(|a| a.login == login))
-}
-
-/// Current UTC time minus `days`, as an ISO-8601 string for comparisons.
-fn iso_cutoff_days(days: u64) -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-        - (days as i64) * 86_400;
-    // epoch secs -> civil date (Howard Hinnant's days-from-civil, inverted)
-    let epoch_days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = epoch_days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
 }
 
 /// Searches PRs (any state/age) across every configured service. Understands
@@ -1103,13 +1071,6 @@ mod tests {
         assert_eq!(files[0].path, "go.mod");
         assert_eq!(files[1].additions, 0);
         assert_eq!((files[0].sha.as_str(), files[1].sha.as_str()), ("b1", ""));
-    }
-
-    #[test]
-    fn cutoff_is_seven_days_ago_iso() {
-        let s = iso_cutoff_days(7);
-        assert!(s.ends_with('Z') && s.len() == 20 && s.contains('T'));
-        assert!(s.starts_with("20") && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-', "{s}");
     }
 }
 
