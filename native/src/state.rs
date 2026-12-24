@@ -18,6 +18,8 @@ pub struct Layout {
     /// The Debug tab's Frames and Variables column, and the Frames part of its height.
     pub debug_side_width: f32,
     pub debug_frames_ratio: f32,
+    /// Code Review shows PRs updated in the last this many days (0: any time).
+    pub review_days: u32,
 }
 
 impl Default for Layout {
@@ -31,6 +33,7 @@ impl Default for Layout {
             panel_open: false,
             debug_side_width: DEBUG_SIDE.default,
             debug_frames_ratio: DEBUG_FRAMES.default,
+            review_days: 7,
         }
     }
 }

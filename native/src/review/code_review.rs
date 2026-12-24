@@ -1,6 +1,6 @@
 //! Code Review (`CodeReviewPage.tsx`): open PRs from every configured repo
-//! of the last 7 days, grouped by branch so a multi-repo feature is one row,
-//! with review filters and a search over all PRs.
+//! updated in a chosen period, grouped by branch so a multi-repo feature is one
+//! row, with review filters and a search over all PRs.
 use super::pr_ui::{self, lucide, Tone};
 use super::Load;
 use crate::app::OrbitApp;
@@ -33,6 +33,14 @@ const FILTERS: [(Filter, &str, &str); 4] = [
     (Filter::Reviewed, "Reviewed", "You reviewed the latest commits"),
     (Filter::Mine, "Mine", "PRs you opened"),
 ];
+
+/// Periods in days (0: any time).
+const PERIODS: [(u32, &str); 4] = [(7, "7 days"), (30, "30 days"), (90, "90 days"), (0, "Any time")];
+
+/// One recent PR keeps the whole feature.
+fn updated_within(g: &PrGroup, days: u32, now: i64) -> bool {
+    days == 0 || g.prs.iter().any(|p| pr_ui::parse_iso(&p.updated_at).is_none_or(|at| now - at <= i64::from(days) * 86_400))
+}
 
 /// A group's PRs read as one: the worst state wins (`groupStatus`).
 #[derive(Debug, PartialEq)]
@@ -244,6 +252,7 @@ pub struct CodeReviewPage {
     pub groups: Load<Vec<PrGroup>>,
     refreshing: bool,
     pub filter: Filter,
+    days: u32,
     query: Entity<InputState>,
     /// The search shown, and its results.
     pub search: Option<(String, Load<Vec<PrGroup>>)>,
@@ -253,7 +262,7 @@ pub struct CodeReviewPage {
 }
 
 impl CodeReviewPage {
-    pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Host, days: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search any PR by title, branch or author"));
         let sub = cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -265,6 +274,7 @@ impl CodeReviewPage {
             groups: Load::Idle,
             refreshing: false,
             filter: Filter::All,
+            days,
             query,
             search: None,
             workspaces: crate::workspace::list_workspaces(),
@@ -322,6 +332,20 @@ impl CodeReviewPage {
                 }
             });
         }));
+        cx.notify();
+    }
+
+    fn recent(&self) -> Option<Vec<PrGroup>> {
+        let now = pr_ui::now();
+        self.groups.ready().map(|g| g.iter().filter(|g| updated_within(g, self.days, now)).cloned().collect())
+    }
+
+    fn set_days(&mut self, days: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.days = days;
+        with_app(&self.host, window, cx, |a, _, cx| {
+            a.layout.review_days = days;
+            a.schedule_save(cx);
+        });
         cx.notify();
     }
 
@@ -614,7 +638,7 @@ impl CodeReviewPage {
     }
 
     fn render_toolbar(&self, show_segments: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let groups = self.groups.ready().cloned().unwrap_or_default();
+        let groups = self.recent().unwrap_or_default();
         let mut segs = div().flex().flex_none().gap(px(2.)).p(px(3.)).bg(c(theme::PANEL)).border_1().border_color(c(theme::BORDER)).rounded(px(8.));
         for (f, label, hint) in FILTERS {
             let on = self.filter == f;
@@ -688,9 +712,11 @@ impl CodeReviewPage {
         let (title, body) = if searching {
             ("No PRs match your search".to_string(), "Try another term — search covers every configured repository.")
         } else if self.filter != Filter::All {
-            (format!("No PRs in \"{label}\""), "Open PRs from the last 7 days that match this filter show up here.")
+            (format!("No PRs in \"{label}\""), "Open PRs from the chosen period that match this filter show up here.")
+        } else if self.days == 0 {
+            ("No open PRs".to_string(), "Use the search above to find merged PRs.")
         } else {
-            ("No open PRs in the last 7 days".to_string(), "PRs updated recently will appear here. Use the search above to find older or merged PRs.")
+            (format!("No open PRs in the last {} days", self.days), "Choose a longer period, or use the search above to find merged PRs.")
         };
         div()
             .py(px(48.))
@@ -714,13 +740,13 @@ impl Render for CodeReviewPage {
         let searching = self.search.is_some();
         let display: Option<Vec<PrGroup>> = match &self.search {
             Some((_, l)) => l.ready().cloned(),
-            None => self.groups.ready().map(|g| g.iter().filter(|g| matches(self.filter, group_status(&g.prs).as_ref())).cloned().collect()),
+            None => self.recent().map(|g| g.into_iter().filter(|g| matches(self.filter, group_status(&g.prs).as_ref())).collect()),
         };
         let failed = match (&self.search, &self.groups) {
             (None, Load::Failed(e)) => Some(e.clone()),
             _ => None,
         };
-        let show_segments = !searching && self.groups.ready().is_some_and(|g| !g.is_empty());
+        let show_segments = !searching && self.recent().is_some_and(|g| !g.is_empty());
         let now = pr_ui::now();
         let body = match display {
             None if failed.is_some() => {
@@ -795,13 +821,27 @@ impl Render for CodeReviewPage {
                             .flex_col()
                             .gap(px(3.))
                             .child(div().text_size(px(19.)).font_weight(FontWeight(650.)).child("Code Review"))
-                            .child(div().text_size(px(12.)).text_color(c(theme::TEXT_FAINT)).child("Open PRs across your repositories from the last 7 days")),
+                            .child(div().text_size(px(12.)).text_color(c(theme::TEXT_FAINT)).child("Open PRs across your repositories, by last update")),
                     )
-                    .child(pr_ui::tip(
-                        pr_ui::icon_button_busy("cr-refresh", "refresh-cw", 28., 14., refreshing, true)
-                            .on_click(cx.listener(|p, _, window, cx| p.load(true, window, cx))),
-                        "Reload open PRs from the last 7 days",
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(10.))
+                            // A search covers PRs of any age.
+                            .when(!searching, |d| {
+                                let page = cx.entity();
+                                d.child(crate::pages::kit::seg("cr-period", &PERIODS, &self.days, move |days, window, cx| {
+                                    page.update(cx, |p, cx| p.set_days(days, window, cx))
+                                }))
+                            })
+                            .child(pr_ui::tip(
+                                pr_ui::icon_button_busy("cr-refresh", "refresh-cw", 28., 14., refreshing, true)
+                                    .on_click(cx.listener(|p, _, window, cx| p.load(true, window, cx))),
+                                "Reload open PRs",
+                            )),
+                    ),
             )
             .child(self.render_toolbar(show_segments, cx))
             .child(body);
@@ -815,7 +855,7 @@ impl PageView for CodeReviewPage {
     }
 
     fn dump(&self, out: &mut String, _: &App) {
-        let _ = writeln!(out, "  code review: {} filter {:?}", crate::pages::ui::load_label(&self.groups), self.filter);
+        let _ = writeln!(out, "  code review: {} filter {:?} days {}", crate::pages::ui::load_label(&self.groups), self.filter, self.days);
         for g in self.groups.ready().into_iter().flatten() {
             let st = group_status(&g.prs);
             let state = st.as_ref().and_then(primary_state).map(|s| s.0).unwrap_or("-");
@@ -834,7 +874,8 @@ impl PageView for CodeReviewPage {
 
 /// Opens (or shows) the Code Review page.
 pub fn open_code_review(app: &mut OrbitApp, window: &mut Window, cx: &mut Context<OrbitApp>) {
-    crate::pages::open(app, "page:code-review".into(), CodeReviewPage::new, window, cx);
+    let days = app.layout.review_days;
+    crate::pages::open(app, "page:code-review".into(), move |host, w, cx| CodeReviewPage::new(host, days, w, cx), window, cx);
 }
 
 #[cfg(test)]
@@ -870,6 +911,16 @@ mod tests {
         assert_eq!(primary_state(&ready).unwrap().0, "Ready to merge");
         assert!(group_status(&[pr("a", None)]).is_none());
         assert!(!matches(Filter::Mine, None));
+    }
+
+    #[test]
+    fn one_recent_pr_keeps_the_feature_in_the_period() {
+        let at = |iso: &str| PullRequest { updated_at: iso.into(), ..pr("a", None) };
+        let g = PrGroup { branch: "feat/x".into(), prs: vec![at("2026-12-12T07:03:16Z"), at("2026-12-17T08:24:21Z")] };
+        let now = pr_ui::parse_iso("2026-12-24T17:26:00Z").unwrap();
+        assert!(!updated_within(&g, 7, now));
+        assert!(updated_within(&g, 7, now - 86_400));
+        assert!(updated_within(&g, 30, now) && updated_within(&g, 0, now));
     }
 
     #[test]
